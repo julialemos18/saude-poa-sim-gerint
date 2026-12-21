@@ -84,10 +84,15 @@ flowchart LR
 | 1. Carga bruta (staging) | `etl/01_carga_staging.py` | Pronto |
 | 2. Diagnóstico de qualidade | `etl/02_diagnostico.py` | Pronto |
 | 3. Esquema final | `sql/01_esquema.sql` + `etl/aplicar_sql.py` | Pronto (branch `esquema-sql`) |
-| 4. Transformação e carga final | `etl/03_transformacao.py` | A fazer (tarefa B) |
-| 5. Consultas básicas | `sql/02_consultas_basicas.sql` | A fazer (tarefa C) |
-| 6. Painel v1 | `app/main.py` | A fazer (tarefa C) |
-| 7. Vínculo sintético (experimental) | `etl/04_vinculo_sintetico.py` | Depois da entrega parcial |
+| 4. Transformação e carga final | `etl/03_transformacao.py` | Pronto |
+| 5. Consultas básicas | `sql/02_consultas_basicas.sql` | Pronto |
+| 6. Painel v1 | `app/main.py` | Pronto |
+| 7. Tradução do CID (nomes das doenças) | `sql/03_dom_cid.sql` + `etl/05_carga_cid.py` (dados oficiais do DATASUS em `data/cid10/`) | Pronto |
+| 8. Visões de apoio (tempo de espera, comparação de CID, vínculo, qualidade) | `sql/04_visoes.sql` | Pronto |
+| 9. Consultas de gestão (demanda, mortalidade, comparação entre bases) | `sql/05_consultas_gestao.sql` | Pronto (backend; interface a definir) |
+| 10. Vínculo sintético (experimental) | `etl/04_vinculo_sintetico.py` (parâmetros no topo do script) | Pronto (local; resultados experimentais) |
+
+> **Ordem de execução após recriar o esquema:** `01_esquema.sql` → `03_transformacao.py` → `05_carga_cid.py` → `04_visoes.sql`. O esquema apaga as tabelas com CASCADE, o que também apaga as visões; por isso as visões vêm por último.
 
 ## 4. Glossário
 

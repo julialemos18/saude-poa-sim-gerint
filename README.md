@@ -30,16 +30,25 @@ O objetivo é construir um banco relacional integrado em PostgreSQL, um pipeline
 ```
 .
 ├── app/                    # Painel Streamlit (em desenvolvimento)
-├── data/                   # CSVs originais (GERINT e SIM)
-├── docs/
-│   └── diagnostico.md      # Relatório de qualidade dos dados (gerado pelo ETL)
+├── artigo/                 # Artigo (LaTeX, modelo SBC) e bibliografia
+├── data/
+│   ├── (CSVs originais)    # GERINT e SIM
+│   └── cid10/              # Listas oficiais do CID-10 (DATASUS) para traduzir códigos em nomes
+├── docs/                   # Diagnóstico, arquitetura e relatórios gerados pelo ETL
 ├── etl/
-│   ├── db.py               # Conexão com o banco
-│   ├── 01_carga_staging.py # Carga bruta dos CSVs no esquema staging
-│   ├── 02_diagnostico.py   # Diagnóstico de qualidade (gera docs/diagnostico.md)
-│   └── aplicar_sql.py      # Executa um arquivo .sql no banco
+│   ├── db.py                     # Conexão com o banco
+│   ├── 01_carga_staging.py       # Carga bruta dos CSVs no esquema staging
+│   ├── 02_diagnostico.py         # Diagnóstico de qualidade (gera docs/diagnostico.md)
+│   ├── 03_transformacao.py       # Staging -> esquema final
+│   ├── 04_vinculo_sintetico.py   # Vínculo sintético entre as bases (EXPERIMENTAL)
+│   ├── 05_carga_cid.py           # Tradução do CID-10 (capítulos, blocos e doenças)
+│   └── aplicar_sql.py            # Executa um arquivo .sql no banco
 ├── sql/
-│   └── 01_esquema.sql      # Esquema final (tabelas, chaves e restrições)
+│   ├── 01_esquema.sql            # Esquema final (tabelas, chaves e restrições)
+│   ├── 02_consultas_basicas.sql  # Consultas básicas (usadas pelo painel)
+│   ├── 03_dom_cid.sql            # Tabelas de tradução do CID-10
+│   ├── 04_visoes.sql             # Visões de apoio (espera, comparação de CID, qualidade)
+│   └── 05_consultas_gestao.sql   # Consultas de gestão (demanda, mortalidade, comparações)
 ├── .env.example            # Modelo das configurações de conexão
 ├── docker-compose.yml      # Banco PostgreSQL
 └── requirements.txt        # Dependências Python
@@ -86,7 +95,24 @@ python etl/02_diagnostico.py
 
 # 8. Criar o esquema final
 python etl/aplicar_sql.py sql/01_esquema.sql
+
+# 9. Transformar e carregar o esquema final (a partir do staging)
+python etl/03_transformacao.py
+
+# 10. Carregar a tradução do CID-10 (nomes das doenças)
+python etl/05_carga_cid.py
+
+# 11. Criar as visões de apoio (rode de novo sempre que recriar o esquema)
+python etl/aplicar_sql.py sql/04_visoes.sql
+
+# 12. (Opcional, EXPERIMENTAL) Gerar o vínculo sintético entre as bases
+python etl/04_vinculo_sintetico.py
+
+# 13. Abrir o painel
+streamlit run app/main.py
 ```
+
+> O passo 8 apaga e recria as tabelas finais (e, com elas, as visões). Se repetir o passo 8, repita também os passos 9 a 11.
 
 Na carga bruta, a saída esperada tem 14.458 linhas para o GERINT e 135.548 para o SIM.
 
@@ -120,7 +146,9 @@ CSV originais → staging (dado cru) → diagnóstico → transformação → es
 2. **Diagnóstico:** perfil de cada coluna (nulos, valores distintos, domínios, datas, identificadores). Resultado em [`docs/diagnostico.md`](docs/diagnostico.md).
 3. **Transformação:** padronização de categorias, datas, idades e CIDs, e tratamento de identificadores suspeitos.
 4. **Esquema final:** tabelas relacionais com chaves primárias e estrangeiras, tabelas de domínio e restrições `CHECK`.
-5. **Consultas e painel:** consultas SQL básicas e avançadas, expostas em um painel Streamlit.
+5. **Tradução do CID e visões:** `dom_cid_*` traduz os códigos em nomes de doenças, e as visões reúnem a lógica do tempo de espera, da comparação de CID e da qualidade dos dados.
+6. **Vínculo sintético (experimental):** associações artificiais entre solicitações e óbitos, sem identificador em comum (regra: mesmo sexo, idade no óbito 0 a 5 anos acima da idade na solicitação, óbito sintético de 1 a 180 dias depois, semente 42). Não comprova que os registros sejam da mesma pessoa.
+7. **Consultas e painel:** consultas SQL básicas e de gestão, expostas em um painel Streamlit (a interface das consultas de gestão ainda será definida).
 
 ---
 
@@ -150,18 +178,15 @@ Baseadas no diagnóstico de qualidade:
 
 ---
 
-## Funcionalidades planejadas
+## Funcionalidades
 
-**Básicas**
-- Tempo registrado em fila por tipo de leito
-- Perfil sociodemográfico de mortalidade (raça/cor, escolaridade, faixa etária)
-- Volume de solicitações por estabelecimento
-- Distribuição das solicitações por caráter
-- Relatório de indicadores de mortalidade (com filtro de período e exportação)
+As consultas estão em `sql/02_consultas_basicas.sql` e `sql/05_consultas_gestao.sql` (cada uma com "Pergunta / Serve para / Cuidado" nos comentários). As comparações entre as bases são **descritivas**: o CID do GERINT é o motivo da solicitação e o do SIM é a causa básica do óbito, sem identificador em comum, e nada indica relação causal.
 
-**Avançadas**
-- Vinculação sintética e análise temporal entre solicitações e óbitos (funções de janela)
-- Análise multidimensional do tempo em fila (mediana, quartis e agrupamentos multidimensionais)
+- **Demanda por internação (GERINT):** tempo até a autorização por leito, demanda por leito, estabelecimentos solicitantes e executantes, caráter, evolução mensal, perfil por sexo e faixa etária, origem territorial e ranking de CID.
+- **Mortalidade (SIM):** perfil sociodemográfico, indicadores e evolução, causas por sexo, raça/cor e faixa etária, causas externas, indicadores materno-infantis e comparação anual.
+- **Comparação entre as bases:** ranking de CID lado a lado e comparação por capítulo do CID-10.
+- **Tempo de espera avançado:** análise multidimensional (`GROUPING SETS`, mediana e quartis), espera por estabelecimento e escolha automática da medida de espera conforme a qualidade dos dados.
+- **Rastreamento (experimental) e qualidade:** consultas sobre o vínculo sintético e indicadores de confiabilidade dos dados.
 
 ---
 

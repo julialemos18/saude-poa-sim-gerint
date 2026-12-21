@@ -1,0 +1,17 @@
+Fonte dos arquivos desta pasta
+=============================
+CID-10 (Classificacao Estatistica Internacional de Doencas e Problemas
+Relacionados com a Saude, 10a revisao), versao 2008, publicada pelo DATASUS.
+
+Download original:
+  http://www2.datasus.gov.br/cid10/V2008/downloads/CID10CSV.zip
+
+Arquivos copiados SEM alteracao (separador ";", codificacao ISO-8859-1):
+  CID-10-CAPITULOS.CSV   22 capitulos (ex.: "Doencas do aparelho circulatorio")
+  CID-10-GRUPOS.CSV      blocos de categorias (ex.: A00-A09)
+  CID-10-CATEGORIAS.CSV  categorias de 3 caracteres (ex.: I21 = Infarto agudo do miocardio)
+
+Uso: etl/05_carga_cid.py le estes arquivos e preenche as tabelas
+dom_cid_capitulo, dom_cid_bloco e dom_cid_grupo (ver sql/03_dom_cid.sql).
+Nota: o campo grupo_cid do projeto e a CATEGORIA de 3 caracteres do CID-10;
+o que o DATASUS chama de "grupos" chamamos aqui de "blocos".
