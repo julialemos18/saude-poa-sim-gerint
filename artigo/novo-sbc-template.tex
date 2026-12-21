@@ -1,0 +1,548 @@
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{listings}
+
+% Estilo das consultas SQL (listings não lê acentos UTF-8 sem o "literate")
+\lstset{
+  language=SQL,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\bfseries,
+  columns=fullflexible,
+  breaklines=true,
+  showstringspaces=false,
+  frame=single,
+  framerule=0.4pt,
+  xleftmargin=2pt, xrightmargin=2pt,
+  aboveskip=6pt, belowskip=4pt,
+  morekeywords={WITHIN, FILTER, OVER, COALESCE, percentile_cont, ROUND, CAST, LIMIT},
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+           {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+           {ã}{{\~a}}1 {õ}{{\~o}}1 {Ã}{{\~A}}1 {Õ}{{\~O}}1
+           {ç}{{\c c}}1 {Ç}{{\c C}}1 {ê}{{\^e}}1 {Ê}{{\^E}}1
+}
+
+\sloppy
+\raggedbottom
+
+\title{Sistema de Análise, Rastreamento e Gestão de Dados e de Indicadores em Saúde usando SIM e GERINT}
+
+\author{Brenda M. Soares\inst{1}, Julia F. Lemos\inst{1}, Lauren S. Lazaro\inst{1}}
+
+\address{Instituto de Informática -- Universidade Federal do Rio Grande do Sul
+  (UFRGS)\\
+  Caixa Postal 15.064 -- 91.501-970 -- Porto Alegre -- RS -- Brazil
+  \email{\{bmsoares,jflemos,lslazaro\}@inf.ufrgs.br}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{resumo}
+  Este trabalho apresenta o Sistema de Análise, Rastreamento e Gestão de Dados e de Indicadores em Saúde usando SIM e GERINT, desenvolvido a partir de duas bases públicas do SUS disponibilizadas pela Prefeitura de Porto Alegre: o Sistema de Informações sobre Mortalidade (SIM), com óbitos e suas causas básicas, e o Gerenciamento de Internações (GERINT), com solicitações, regulação e autorização de internações. A gestão de dados consiste em centralizar as duas fontes em um banco relacional PostgreSQL, por meio de um pipeline de ETL em Python que diagnostica, padroniza e valida os dados, com restrições de integridade. A análise é feita por consultas SQL e por um painel interativo em Streamlit, que apresenta indicadores de cada base, como o tempo entre a solicitação e a autorização das internações, o perfil sociodemográfico e as causas básicas dos óbitos, e permite comparar informações agregadas, preservando a separação entre o CID da internação e a causa básica do óbito. O rastreamento de um mesmo paciente entre as bases não é possível diretamente, pois não há identificador confiável comum; por isso, está prevista uma vinculação sintética, cujos resultados são tratados como experimentais. O pipeline de carga, diagnóstico e transformação, o esquema relacional e as cinco funcionalidades básicas estão implementados e disponíveis no painel; o vínculo sintético e as consultas avançadas constituem a etapa seguinte. % PENDENTE: confirmar o estado final antes de enviar (vínculo e consultas avançadas ainda não estão no repositório).
+  A principal contribuição é uma infraestrutura analítica reproduzível para organizar bases de saúde heterogêneas na ausência de uma chave de ligação confiável.
+\end{resumo}
+
+
+\section{Introdução}
+
+A organização e a análise de dados constituem aplicações relevantes da Ciência da Computação em diferentes domínios, incluindo a saúde pública. Nesse contexto, conceitos de modelagem de dados, bancos de dados relacionais, processamento e visualização de informações permitem transformar registros dispersos em indicadores que auxiliam a compreensão de situações relevantes para possibilitar a tomada de decisões por gestores da área da saúde. Em Porto Alegre, dados sobre mortalidade e sobre demanda por internações hospitalares são disponibilizados por sistemas distintos: o Sistema de Informações sobre Mortalidade (SIM) e o Gerenciamento de Internações (GERINT), que registram informações com estruturas próprias \cite{sim_datasus, poa_dados}. O GERINT foi desenvolvido pela Procempa a pedido da Secretaria Municipal de Saúde e acompanha cada solicitação de internação desde o pedido até a ocupação do leito \cite{procempa_gerint}.
+
+A utilização dessas fontes em uma mesma estrutura analítica apresenta desafios relacionados à verificação, ao tratamento e à padronização dos dados, bem como à compatibilidade entre seus campos e significados. Valores ausentes, identificadores inconsistentes, possíveis duplicidades e diferenças nos formatos de datas e códigos dificultam a organização conjunta das informações. Embora o projeto centralize as duas bases em um único ambiente de armazenamento e consulta, essa organização não implica que todos os registros possam ser associados individualmente: a comparação entre as fontes ocorre principalmente por meio de indicadores agregados, enquanto a vinculação de registros de pacientes depende da disponibilidade de identificadores confiáveis. A literatura sobre o SIM mostra que mesmo atributos centrais, como a causa básica do óbito, apresentam problemas de qualidade que precisam ser considerados na análise \cite{ishitani2017}. Além disso, os registros possuem finalidades distintas: o GERINT documenta solicitações, regulação e confirmação de internações, enquanto o SIM registra informações sobre óbitos e suas causas básicas. Essas diferenças exigem cuidado na construção de indicadores e na interpretação de comparações entre as fontes. Outro desafio consiste em organizar informações que permitam observar como tais conjuntos de dados se distribuem segundo características sociodemográficas, como raça/cor, sexo e escolaridade, e aspectos da regulação, como o tempo até a autorização da internação.
+
+Diante desse cenário, o trabalho propõe organizar as duas fontes em uma estrutura analítica que permita consultar indicadores de cada base individualmente e comparar informações agregadas. No GERINT, é possível analisar o tempo até a autorização das solicitações, os tipos de leito que concentram mais solicitações, os estabelecimentos solicitantes e os códigos CID mais frequentes. No SIM, podem ser examinadas a evolução temporal dos óbitos, as causas básicas mais frequentes e sua distribuição segundo características demográficas disponíveis. Essas consultas permitem observar padrões e diferenças nos registros, oferecendo subsídios para que gestores investiguem situações relevantes, como variações no tempo de espera ou diferenças na distribuição dos óbitos entre grupos demográficos. Adicionalmente, a comparação entre as bases permitirá observar convergências e divergências na frequência de códigos ou grupos de CID, sem presumir qualquer relação causal entre solicitações de internação e óbitos.
+
+A vinculação de bases administrativas de saúde por meio de técnicas de \textit{record linkage} é uma prática consolidada no Brasil e amplia as possibilidades de avaliação em saúde \cite{ali2019}. No caso das bases utilizadas, porém, o diagnóstico realizado mostrou que essa vinculação não é possível: no SIM, o identificador de pacientes está ausente ou corresponde a um mesmo valor para todos os registros a partir de 2018, e nenhum identificador é comum às duas fontes. Por isso, optou-se por gerar um vínculo sintético, seguindo regras explícitas de compatibilidade, para demonstrar consultas que relacionam registros das duas bases. O uso de dados sintéticos é uma alternativa reconhecida em saúde quando dados reais identificáveis não estão disponíveis \cite{gonzales2023}, e os resultados obtidos dessa forma serão sempre identificados como experimentais.
+
+Este trabalho tem como objetivo projetar e implementar um banco de dados relacional integrado, utilizando PostgreSQL para armazenamento e consulta das informações, Python e Pandas para o tratamento e a padronização dos dados, e Streamlit para desenvolver uma interface interativa de visualização e exploração dos indicadores. A contribuição proposta consiste em aplicar conhecimentos de modelagem, integração e gerenciamento de bancos de dados a um problema concreto de saúde pública, disponibilizando recursos para monitorar padrões de mortalidade e demanda por internações hospitalares e apoiar a análise e o planejamento. Em termos de aplicação oficial, a interpretação dos resultados deverá considerar as características das fontes, a confiabilidade dos identificadores e as limitações das comparações entre diagnósticos associados à internação e causas básicas de óbito.
+
+O texto está organizado da seguinte forma: a Seção~\ref{sec:base} descreve as bases de dados e o modelo relacional; a Seção~\ref{sec:ambiente} apresenta o ambiente de desenvolvimento; a Seção~\ref{sec:metodologia} detalha a metodologia e o tratamento dos dados; a Seção~\ref{sec:funcionalidades} especifica as funcionalidades; a Seção~\ref{sec:consultas} apresenta a implementação e os resultados das consultas básicas; a Seção~\ref{sec:cronograma} traz o cronograma e as atividades de cada integrante; e a Seção~\ref{sec:consideracoes} apresenta as considerações finais.
+
+\section{Descrição da Base de Dados} \label{sec:base}
+A aplicação utiliza duas bases públicas de dados abertos fornecidas pela Prefeitura Municipal de Porto Alegre \cite{poa_dados}, ambas em arquivos CSV separados por ponto e vírgula, extraídos em julho de 2025 (GERINT) e julho de 2026 (SIM).
+
+\noindent\textbf{GERINT (Gerenciamento de Internações Hospitalares):} contém 14.458 registros de solicitações de internação e regulação de leitos na rede pública. As solicitações vão de 2018 a 2025, mas cerca de 94\% são de 2025. Todos os registros estão com a situação INTERNADA, único valor presente nesse campo (o dicionário de dados da fonte não detalha os possíveis valores da situação). Inclui os seguintes atributos:
+\begin{itemize}
+    \item \texttt{data\_extracao}: data em que os dados foram extraídos do sistema. Permite entender atualizações na base de dados, não devendo ser confundida com a data da solicitação ou da internação.
+    \item \texttt{identificador\_pessoa2}: identificador cifrado do paciente; identifica o paciente sem expor diretamente sua identificação original. Um mesmo valor se repete em 454 registros, e os demais são únicos.
+    \item \texttt{situacao}: situação ou status da solicitação de internação informado no sistema. Na base atual, apresenta um único valor (INTERNADA).
+    \item \texttt{central\_regulacao\_origem}: nome da central responsável pela regulação da solicitação.
+    \item \texttt{data\_solicitacao}: data em que a solicitação de internação foi realizada; serve de referência para o cálculo do tempo até a autorização.
+    \item \texttt{sexo}: sexo registrado para o paciente, possibilitando caracterizar a distribuição das solicitações segundo essa variável.
+    \item \texttt{idade}: idade do paciente registrada na base, permitindo análises por faixa etária.
+    \item \texttt{municipio\_residencia}: município de residência do paciente, gera possibilidade de mapeamento da origem territorial da demanda.
+    \item \texttt{solicitante}: nome do estabelecimento de saúde relacionado ao local de trabalho do profissional que realizou a solicitação.
+    \item \texttt{municipio\_solicitante}: município do estabelecimento de saúde solicitante, permitindo identificar a distribuição territorial desses estabelecimentos.
+    \item \texttt{codigo\_cid}: código da Classificação Internacional de Doenças (CID) associado à solicitação. Permite contabilizar e ordenar os códigos mais frequentes e agrupá-los em categorias comuns para análise.
+    \item \texttt{carater}: caráter da solicitação (URGENCIA, ELETIVA ou TRANSFERENCIA).
+    \item \texttt{tipo\_internacao}: origem da solicitação, indicando se ela é classificada como PRÓPRIA (solicitação originada no próprio estabelecimento em relação ao qual a internação é classificada) ou NÃO PRÓPRIA (solicitação originada fora desse contexto, envolvendo outro estabelecimento de regulação).
+    \item \texttt{tipo\_leito}: tipo de leito solicitado, com categorias como enfermagem adulto, enfermagem pediátrica, hospital dia, obstétrico, psiquiátrico, UTI adulto, UTI neonatal e UTI pediátrica.
+    \item \texttt{data\_autorizacao}: data da autorização da solicitação, permitindo analisar temporalmente essa etapa do processo de regulação.
+    \item \texttt{data\_internacao}: data da realização da internação. Na base atual, mostrou-se inconsistente: em 14.334 registros ela é anterior à solicitação, e 11.174 registros têm a mesma data (06/01/2025).
+    \item \texttt{data\_alta}: data da alta hospitalar. Na base atual, está vazia em todos os registros.
+    \item \texttt{executante}: nome do estabelecimento de saúde que realizou a internação, permitindo identificar os estabelecimentos executantes registrados na base.
+    \item \texttt{horas\_na\_fila}: número de horas durante as quais a solicitação permaneceu em fila, calculado pela fonte; corresponde à diferença entre a data/hora da internação realizada e a data/hora da solicitação. Por depender de \texttt{data\_internacao}, herda sua inconsistência: há 123 valores negativos, os valores vão de $-$58.189 a 347.842 horas e, na verificação realizada, o sinal é oposto ao descrito no dicionário (Seção~\ref{sec:espera}).
+\end{itemize}
+
+Segundo o dicionário de dados do GERINT, os atributos \texttt{data\_extracao}, \texttt{data\_solicitacao} e \texttt{data\_autorizacao} registram data e hora; nos arquivos analisados, porém, contêm apenas a data, razão pela qual os tempos calculados a partir delas são expressos em dias.
+
+\noindent\textbf{SIM (Sistema de Informações sobre Mortalidade):} registro epidemiológico que contém 135.548 declarações de óbito no município, de janeiro de 2011 a dezembro de 2021. Inclui os seguintes atributos:
+\begin{itemize}
+    \item \texttt{data\_extracao}: data em que os dados foram extraídos do sistema. Permite identificar a versão temporal da extração, não devendo ser confundida com a data do óbito.
+    \item \texttt{identificador\_pessoa2}: identificador cifrado da pessoa. Está ausente em 81.587 registros (60,2\%), e um único valor se repete em outros 53.249, o que impede seu uso como chave.
+    \item \texttt{obito}: mês e ano do óbito, permitindo mapear a evolução temporal da mortalidade.
+    \item \texttt{nascimento}: mês e ano de nascimento da pessoa, possibilitando estimar sua idade aproximada no momento do óbito, considerando a precisão limitada das datas disponíveis.
+    \item \texttt{escolaridade}: faixa de anos de estudo registrada para a pessoa, com categorias como nenhuma, de 1 a 3 anos, de 8 a 11 anos e ignorado, permitindo analisar a distribuição dos óbitos segundo a escolaridade informada.
+    \item \texttt{sexo}: sexo registrado para a pessoa (MASCULINO ou FEMININO), possibilitando analisar a distribuição dos óbitos segundo essa variável.
+    \item \texttt{raca}: raça/cor/etnia registrada para a pessoa, permitindo realizar recortes analíticos da mortalidade segundo essas características e comparar a distribuição dos óbitos entre os grupos registrados.
+    \item \texttt{gestacao}: faixa de semanas de gestação, em caso que a pessoa estivesse grávida.
+    \item \texttt{gravidez}: classificação da gravidez como única, dupla ou tripla, quando aplicável, permitindo identificar registros de óbito associados a gestações e analisar sua distribuição segundo essa condição.
+    \item \texttt{tipo\_obito}: classificação do registro como óbito fetal ou não fetal, permitindo distinguir mortes ocorridas antes do nascimento daquelas ocorridas após o nascimento.
+    \item \texttt{circunstancia\_obito}: circunstância registrada para o óbito, com categorias como acidente, suicídio, homicídio, ignorado e outros, permitindo mapear a distribuição dos registros segundo essas variações.
+    \item \texttt{cid\_causa\_basica}: código da Classificação Internacional de Doenças (CID) correspondente à causa básica do óbito. Permite contabilizar e ordenar as causas mais frequentes e agrupá-las em categorias comuns para análise.
+    \item \texttt{obito\_prematuro}: indicador que classifica o óbito como prematuro (\textit{sim/não}), permitindo identificar esses registros e analisar sua distribuição. O critério utilizado para a classificação deverá ser considerado na interpretação dos resultados.
+    \item \texttt{obito\_mulher\_idade\_fertil}: indicador que informa se o registro corresponde ao óbito de uma mulher em idade fértil (\textit{sim/não}).
+\end{itemize}
+
+Os períodos cobertos pelas duas bases praticamente não se sobrepõem: os óbitos vão até 2021, enquanto as solicitações de internação concentram-se em 2025. Esse fato, somado à ausência de identificadores comuns, motivou a geração do vínculo sintético descrito na Seção~\ref{sec:vinculo}.
+
+\subsection{Modelo de Dados}
+
+A Figura~\ref{fig:modelo} apresenta o modelo lógico implementado no PostgreSQL. A entidade \texttt{paciente} atua como referência para relacionar as solicitações de internação e os registros de óbito: um paciente pode estar associado a várias solicitações de internação (1:N) e, no máximo, a um registro de óbito (1:0..1). A restrição de no máximo um óbito por paciente é garantida pelo próprio banco, por meio de uma restrição UNIQUE sobre \texttt{obito.id\_paciente}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{modelo_logico_er.png}
+    \caption{Modelo lógico do banco de dados (PK: chave primária; FK: chave estrangeira; UK: valor único). Em tracejado, a tabela do vínculo sintético.}
+    \label{fig:modelo}
+\end{figure}
+
+O esquema possui dez tabelas, resumidas na Tabela~\ref{tab:tabelas}. A tabela \texttt{paciente} reúne a identificação do paciente em cada fonte, por meio de três atributos: \texttt{id\_origem}, o identificador cifrado original fornecido pela fonte (\texttt{identificador\_pessoa2}), preservado sem alteração e nulo quando a fonte não o informa; \texttt{fonte}, que indica a base de origem do registro (GERINT ou SIM) e não confirma que a mesma pessoa foi localizada nas duas bases; e \texttt{id\_confiavel}, que indica se o identificador original atende aos critérios adotados (Seção~\ref{sec:vinculo}) para ser usado como chave. Um índice único parcial impede que um identificador confiável apareça mais de uma vez na mesma fonte. As seis tabelas de domínio listam os valores permitidos para os atributos categóricos e são referenciadas por chaves estrangeiras, o que impede a inserção de valores fora do padrão. A tabela \texttt{vinculo\_sintetico} registra, separadamente dos dados originais, cada associação artificial entre um paciente do GERINT e um registro de óbito do SIM, junto com a regra que a gerou; essa regra e suas limitações são descritas na Seção~\ref{sec:vinculo}.
+
+\begin{table}[H]
+    \centering
+    \captionsetup{justification=centering}
+    \caption{Mapa do banco de dados com tabelas do esquema final e suas principais restrições de integridade.}
+    \label{tab:tabelas}
+    \small
+    \begin{tabular}{p{3.6cm} p{4.2cm} p{6.4cm}}
+        \toprule
+        \textbf{Tabela} & \textbf{Conteúdo} & \textbf{Restrições principais} \\
+        \midrule
+        \texttt{paciente} & Identificação do paciente em cada fonte & PK; \texttt{fonte} em (GERINT, SIM); ID confiável exige ID original; índice único parcial por fonte \\
+        \midrule
+        \texttt{solicitacao\_\allowbreak internacao} & Solicitações do GERINT & FK para paciente e domínios; idade entre 0 e 120; autorização não anterior à solicitação; formato do CID \\
+        \midrule
+        \texttt{obito} & Declarações do SIM & FK para paciente (UNIQUE) e domínios; nascimento não posterior ao óbito; formato do CID \\
+        \midrule
+        \texttt{vinculo\_\allowbreak sintetico} & Associações artificiais & FK para paciente, óbito e solicitação; paciente e óbito únicos \\
+        \midrule
+        6 tabelas \texttt{dom\_*} & Valores permitidos & PK em \texttt{valor}; listas de valores permitidos (sexo, caráter, tipo de leito etc.) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Ambiente de Desenvolvimento} \label{sec:ambiente}
+
+O desenvolvimento é realizado nos computadores pessoais das integrantes: \textbf{[preencher: processador, memória RAM e sistema operacional de cada integrante]}. A infraestrutura do projeto foi selecionada com base na robustez e adequação ao escopo analítico:
+\begin{itemize}
+    \item \textbf{SGBD:} PostgreSQL 16, executado em um contêiner Docker definido no arquivo \texttt{docker-compose.yml}, o que garante o mesmo ambiente de banco para todas as integrantes. No projeto, assume a função de armazenamento e de execução de consultas.
+    \item \textbf{Linguagens de Programação:} Python 3 para os pipelines de extração, limpeza e transformação de dados (ETL), além de realizar a integração com o banco PostgreSQL e apoiar a obtenção e o processamento dos resultados utilizados pela interface; SQL para a definição do esquema e as consultas analíticas.
+    \item \textbf{Bibliotecas:} \texttt{pandas} para manipulação de dataframes e \texttt{sqlalchemy} e \texttt{psycopg2} para conexão ao banco de dados.
+    \item \textbf{Visualização:} \texttt{Streamlit} para exibição de painel interativo com filtros dinâmicos, acompanhado da biblioteca \texttt{Plotly} para criação de gráficos interativos.
+    \item \textbf{Versionamento:} Git, com repositório no GitHub e uma \textit{branch} por tarefa, integradas à \textit{branch} principal.
+\end{itemize}
+
+O Python foi escolhido para as etapas de extração, transformação e carga porque a biblioteca \texttt{pandas} facilita modificações e adaptações no tratamento dos dados. Os procedimentos de padronização aplicados são descritos na Seção~\ref{sec:etl} (etapa 4.1.4).
+
+O PostgreSQL foi escolhido como SGBD por ser um sistema relacional de código aberto, amplamente documentado e com recursos adequados ao escopo analítico do projeto, como funções de janela (\textit{window functions}), expressões de tabela comuns (CTEs) e funções nativas de manipulação de datas. Além disso, o SGBD complementa o tratamento feito em Python ao garantir a consistência dos dados já carregados: restrições de chave estrangeira, restrições CHECK e tabelas de domínio impedem que valores fora do padrão definido sejam inseridos posteriormente.
+
+Para a interface, foi escolhido o framework Streamlit, que permite construir painéis interativos inteiramente em Python, conectados diretamente ao PostgreSQL. Isso evita a necessidade de desenvolver uma aplicação web separada, com outra linguagem, e mantém todo o projeto em um único ecossistema. A biblioteca Plotly é utilizada como complemento para gráficos interativos inclusos no painel.
+
+\section{Metodologia} \label{sec:metodologia}
+
+O trabalho foi organizado como um pipeline sequencial, ilustrado na Figura~\ref{fig:metodologia}, que parte dos arquivos públicos originais e termina na disponibilização dos indicadores em um painel interativo. Cada etapa produz uma saída verificável, o que permite retornar a uma etapa anterior caso a validação identifique inconsistências. Cada etapa corresponde a um script numerado no repositório, que pode ser reexecutado sem efeitos colaterais.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.7\textwidth]{fluxograma_metodologia_pb.png}
+    \caption{Etapas de desenvolvimento do trabalho. Fonte: elaboração própria, com auxílio de inteligência artificial generativa (ChatGPT, modelo GPT-6, OpenAI, 2026).}
+    \label{fig:metodologia}
+\end{figure}
+
+\subsection{Pipeline de Extração, Transformação e Carga (ETL)} \label{sec:etl}
+\begin{enumerate}
+    \item[\textbf{4.1.1.}] \textbf{Extração:} Leitura dos arquivos fonte em formato CSV originais disponibilizados pela Prefeitura de Porto Alegre.
+    \item[\textbf{4.1.2.}] \textbf{Carga bruta (staging):} Os registros foram carregados sem alterações, com todas as colunas como texto, nas tabelas \texttt{stg\_gerint} (14.458 linhas) e \texttt{stg\_sim} (135.548 linhas), preservando os valores originais para fins de rastreabilidade. As contagens foram conferidas contra os arquivos originais.
+    \item[\textbf{4.1.3.}] \textbf{Diagnóstico de qualidade:} Um script gera automaticamente o perfil de cada atributo (proporção de nulos, valores distintos e mais frequentes), além de análises específicas de identificadores, datas e tempo em fila. Os principais achados estão na Tabela~\ref{tab:tratamentos}.
+    \item[\textbf{4.1.4.}] \textbf{Transformação, Limpeza e Padronização:} Subdivididas em procedimentos específicos, aplicados conforme as características e inconsistências identificadas em cada fonte:
+    \begin{itemize}
+        \item \textbf{Categorias e domínios:} Os textos são padronizados (remoção de espaços nas extremidades e conversão para maiúsculas) e as variações de escrita que representam a mesma categoria são unificadas: no GERINT, as variações ``M'' e ``F'' do atributo \texttt{sexo} foram convertidas em MASCULINO e FEMININO. Valores fora do domínio permitido são convertidos em nulo e contabilizados; no carregamento realizado, nenhum valor precisou ser convertido por esse motivo. Os valores explicitamente registrados como ignorados são preservados: IGNORADO (valor registrado na fonte) e nulo (valor não informado) permanecem distintos.
+        \item \textbf{Datas:} Conversão para o tipo \texttt{DATE}. No SIM, as datas com apenas mês e ano foram completadas com o dia 01, documentando a precisão limitada dessas informações.
+        \item \textbf{Idade:} Enquanto o GERINT informa a idade diretamente, o SIM informa apenas as datas de nascimento e de óbito; a idade no óbito foi calculada em anos completos a partir dessas datas (com o dia 01 convencionado). Idades fora do intervalo de 0 a 120 anos são convertidas em nulo.
+        \item \textbf{Valores ausentes e inconsistentes:} Textos vazios foram convertidos em nulo. Nos atributos que só se aplicam a casos específicos, como \texttt{gestacao}, \texttt{gravidez} e \texttt{circunstancia\_obito}, o nulo significa ``não se aplica''.
+        \item \textbf{Códigos CID:} Conversão para maiúsculas, remoção de pontos, hifens e espaços, validação do formato e criação do atributo \texttt{grupo\_cid} (categoria de três caracteres), conforme os critérios descritos na Seção~\ref{sec:cid}.
+        \item \textbf{Tempo de espera:} O valor original de \texttt{horas\_na\_fila} foi preservado, e o tempo até a autorização foi recalculado, conforme a Seção~\ref{sec:espera}.
+    \end{itemize}
+    \item[\textbf{4.1.5.}] \textbf{Carga e validação no esquema final:} Os dados tratados foram inseridos nas tabelas relacionais do PostgreSQL em uma única transação, com conferência automática das contagens. Foram carregadas 14.458 solicitações e 135.548 óbitos, sem nenhuma linha rejeitada, e criados 150.006 pacientes. As tabelas de preparação foram mantidas como referência para rastrear as transformações realizadas. Como teste das restrições de integridade, o banco recusou a inserção de uma solicitação com idade de 150 anos.
+\end{enumerate}
+
+\begin{table}[H]
+    \centering
+    \caption{Principais problemas identificados no diagnóstico e tratamentos aplicados.}
+    \label{tab:tratamentos}
+    \small
+    \begin{tabular}{p{1.4cm} p{5.6cm} p{1.9cm} p{5.0cm}}
+        \toprule
+        \textbf{Base} & \textbf{Problema} & \textbf{Registros} & \textbf{Tratamento} \\
+        \midrule
+        GERINT & Sexo com rótulos distintos (M, F) & 5 & Unificação em MASCULINO e FEMININO \\
+        GERINT & Identificador repetido & 454 & Marcado como não confiável; um paciente por linha \\
+        GERINT & \texttt{horas\_na\_fila} inconsistente & 123 negativos & Valor original preservado; tempo recalculado em dias \\
+        GERINT & \texttt{data\_internacao} anterior à solicitação & 14.334 & Mantida como veio; não usada nos cálculos \\
+        GERINT & \texttt{data\_alta} vazia & 14.458 & Não incorporada ao esquema final \\
+        SIM & Identificador ausente & 81.587 & Marcado como não confiável; um paciente por linha \\
+        SIM & Mesmo identificador em muitas linhas & 53.249 & Marcado como não confiável; um paciente por linha \\
+        SIM & Datas apenas com mês e ano & 135.548 & Complemento com o dia 01 \\
+        SIM & Escolaridade vazia & 9.441 & Mantida como nulo, separada de IGNORADO \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+As subseções seguintes detalham os tratamentos que exigem decisões metodológicas próprias: a Seção~\ref{sec:vinculo} trata dos identificadores ausentes ou repetidos e da vinculação entre as bases; a Seção~\ref{sec:cid}, da diferença de significado entre os códigos CID, que não consta na Tabela~\ref{tab:tratamentos} por não ser um defeito dos dados; e a Seção~\ref{sec:espera}, das inconsistências de \texttt{data\_internacao} e de \texttt{horas\_na\_fila}. Os demais problemas da tabela, como os rótulos de sexo e as datas com apenas mês e ano, foram resolvidos na etapa de padronização (item 4.1.4). Por fim, \texttt{data\_alta} está vazia em todos os registros, o que impede calcular o tempo entre internação e alta com os campos disponíveis. Isso não permite concluir que os pacientes não receberam alta, apenas que a informação não consta na base; por isso, o atributo não foi incorporado ao esquema final.
+
+\subsection{Tratamento dos Identificadores e Vinculação entre as Bases} \label{sec:vinculo}
+\textbf{Objetivo da vinculação:} O objetivo original era permitir consultas de rastreamento de um mesmo paciente entre as duas bases: a partir da solicitação de internação de uma pessoa no GERINT e do seu registro de óbito no SIM, seria possível, por exemplo, examinar o CID registrado na internação e compará-lo com a causa básica do óbito. Essa consulta é apenas um exemplo do tipo de análise que a identificação do paciente permitiria, e depende de que o mesmo identificador exista nas duas fontes.
+
+\textbf{Problema identificado:} Com as bases utilizadas, essa vinculação não é possível. O diagnóstico confirmou a frequência de identificadores ausentes, distintos e repetidos (Tabela~\ref{tab:tratamentos}) e mostrou que nenhum identificador é comum às duas bases: no SIM, o identificador está ausente em 81.587 registros e um mesmo valor se repete em outros 53.249; no GERINT, um único valor se repete em 454 registros. Além disso, os períodos cobertos praticamente não se sobrepõem (SIM até 2021; GERINT concentrado em 2025).
+
+\textbf{Decisão adotada:} Os identificadores originais foram preservados e só são tratados como chave quando considerados confiáveis. Na transformação, adotou-se um critério explícito: no GERINT, um identificador é considerado confiável se aparece até dez vezes; no SIM, apenas se aparece uma única vez, já que uma pessoa só pode morrer uma vez. Com esse critério, 14.004 pacientes do GERINT e apenas 706 do SIM possuem identificador confiável. Os registros com identificador nulo ou suspeito receberam um paciente próprio, preservando-se o identificador original e todos os registros de óbito. Para viabilizar consultas que relacionam registros das duas bases, foi adotada uma vinculação artificial (sintética), registrada separadamente dos dados originais na tabela \texttt{vinculo\_sintetico}, já criada no esquema.
+
+\textbf{Regra de associação:} A regra associa um paciente do GERINT a um registro de óbito do SIM segundo critérios explícitos: (i) mesmo sexo, de modo que uma solicitação de uma mulher nunca é associada a um óbito de homem, nem o inverso; (ii) idade compatível, isto é, a idade registrada no óbito deve ser igual ou superior à idade na solicitação em até 5 anos; e (iii) precedência temporal, isto é, o óbito deve ocorrer depois da solicitação de internação. Como os períodos das bases não se sobrepõem, a precedência temporal é obtida por meio de uma data de óbito sintética, sorteada de 1 a 180 dias após a solicitação e armazenada no atributo \texttt{data\_obito\_sintetica} da tabela de vínculo, separadamente da data original do SIM, que permanece inalterada. O código CID não é usado como critério, para não induzir uma ligação entre o motivo da internação e a causa do óbito. Cada paciente e cada óbito são usados no máximo uma vez, e cada vínculo registra, no atributo \texttt{regra}, a regra que o gerou. Na versão atual, são gerados 1.000 pares.
+
+\textbf{Validação e limitações:} A geração utiliza semente aleatória fixa (42), de modo que o mesmo vínculo possa ser reproduzido, e é validada no próprio banco: todos os pares devem respeitar as regras definidas (mesmo sexo, diferença de idade dentro da tolerância e data de óbito sintética posterior à solicitação) e nenhum paciente ou óbito pode ser usado mais de uma vez, o que também é garantido pelas restrições UNIQUE da tabela. Na geração realizada, não há nenhum par com sexos diferentes, idade fora da tolerância ou óbito sintético não posterior à solicitação. Ainda assim, as associações artificiais não comprovam que os registros correspondem às mesmas pessoas na realidade. Por esse motivo, os resultados obtidos por meio dessa estratégia são identificados como experimentais no texto e no painel, distinguindo-se das análises realizadas independentemente em cada fonte.
+
+\subsection{Tratamento Metodológico da Divergência entre os Códigos CID} \label{sec:cid}
+Outro desafio metodológico consiste nas diferenças de significado entre \texttt{codigo\_cid}, do GERINT, e \texttt{cid\_causa\_basica}, do SIM. O primeiro é o código associado à solicitação de internação, isto é, à condição que motivou o pedido. O segundo representa a causa básica do óbito, a doença ou condição que iniciou a sequência de eventos que levou à morte, selecionada segundo critérios próprios da classificação de mortalidade \cite{ms_manual_do, ms_cid10_obito} e distinta da causa imediata \cite{who_cause_death}. Os dois atributos não são equivalentes e são preservados separadamente: uma pessoa pode ser internada por uma doença e falecer meses depois por outra, sem que haja contradição entre os códigos.
+
+Dessa forma, a metodologia não exige igualdade entre os códigos CID, e as comparações entre as fontes têm caráter descritivo: observam-se as frequências, os agrupamentos e as distribuições de cada atributo, identificando convergências e divergências, sem presumir equivalência clínica ou relação causal. Três razões sustentam essa cautela: não há identificador comum às duas bases; os significados dos dois códigos são distintos; e os períodos cobertos praticamente não se sobrepõem (SIM até 2021; GERINT concentrado em 2025). Por exemplo, não é válido afirmar que a pneumonia é a principal causa de óbito entre as pessoas internadas, nem que tempos de espera maiores aumentam a mortalidade.
+
+Quando houver vinculação individual, as consultas poderão relacionar solicitações e registros de óbito por meio do identificador de paciente adotado pelo modelo, examinando a sequência temporal entre os eventos e os códigos registrados. Nos casos em que forem utilizados identificadores artificiais (Seção~\ref{sec:vinculo}), os resultados serão apresentados como demonstrações experimentais do funcionamento do sistema, e não como evidências de trajetórias reais de pacientes.
+
+\subsection{Indicadores de Tempo de Espera} \label{sec:espera}
+O atributo \texttt{horas\_na\_fila}, fornecido pela fonte, não pôde ser usado como medida de tempo de espera. Esta seção explica a inconsistência, o que ocorreria se ela não fosse tratada e a medida adotada no lugar.
+
+\textbf{A inconsistência:} Segundo o dicionário de dados da fonte, \texttt{horas\_na\_fila} é obtido pela diferença entre a data/hora da internação realizada e a data/hora da solicitação (internação $-$ solicitação), o que pressupõe que a internação ocorra depois da solicitação. Nos dados, porém, a condição verificada foi \texttt{data\_internacao} $<$ \texttt{data\_solicitacao}, e ela ocorre em 14.334 registros (99,1\%): a data registrada como internação é anterior à própria solicitação. Além disso, 11.174 registros têm a mesma data de internação (06/01/2025), concentração que também levanta dúvidas sobre o preenchimento do campo. Em consequência, \texttt{horas\_na\_fila} não segue a fórmula do dicionário: na verificação realizada sobre todos os registros, seus valores são compatíveis, com diferença de até 24 horas (os arquivos trazem apenas a data), com a diferença oposta, \texttt{data\_solicitacao} $-$ \texttt{data\_internacao}. Em resumo, em quase todos os registros o valor equivale ao intervalo entre a internação registrada e a solicitação, contado no sentido contrário ao previsto, e não a uma espera. Há 123 valores negativos, e os valores vão de $-$58.189 a 347.842 horas. A causa dessa divergência em relação ao dicionário não pôde ser esclarecida com a fonte; por isso, ela é tratada como uma limitação dos dados.
+
+\textbf{Consequências de não tratá-la:} Usar \texttt{horas\_na\_fila}, ou o tempo entre solicitação e internação recalculado a partir das datas, como tempo de fila produziria esperas que não correspondem ao intervalo entre o pedido e a internação: a mediana do atributo é de cerca de 3.949 horas (aproximadamente 165 dias), há valores negativos e extremos de cerca de 40 anos, e médias, percentis e comparações entre tipos de leito seriam distorcidos.
+
+Por isso, das três medidas de tempo de espera que o GERINT permitiria em princípio, apenas a última é utilizada:
+\begin{itemize}
+    \item \textbf{\texttt{horas\_na\_fila} (original):} não é utilizada nas análises; o valor é apenas preservado na coluna \texttt{horas\_na\_fila\_original}.
+    \item \textbf{Tempo até a internação (\texttt{data\_internacao} $-$ \texttt{data\_solicitacao}):} não pode ser calculado de forma confiável, pela inconsistência descrita acima.
+    \item \textbf{Tempo até a autorização (\texttt{dias\_ate\_autorizacao}):} diferença, em dias, entre \texttt{data\_autorizacao} e \texttt{data\_solicitacao}. É a medida adotada no trabalho. Representa o intervalo entre a solicitação e a autorização, e não o tempo até a ocupação do leito ou a realização da internação. Como as datas não têm hora, o valor é expresso em dias inteiros. Registros sem data de autorização ou com espera acima de 365 dias são marcados como inconsistentes (2 registros) e excluídos dos cálculos.
+\end{itemize}
+
+\subsection{Uso de Inteligência Artificial Generativa} \label{sec:ia}
+Ferramentas de inteligência artificial generativa foram utilizadas como apoio ao desenvolvimento, e a responsabilidade pelas decisões metodológicas, pela conferência e pela validação dos resultados permaneceu com as integrantes. O apoio ocorreu em atividades de programação e depuração (scripts de ETL, consultas SQL e painel), revisão textual e de formatação do artigo e elaboração de diagramas, como a Figura~\ref{fig:metodologia}. Foram utilizados o agente de programação Antigravity, com o(s) modelo(s) \textbf{[confirmar: nome e versão do(s) modelo(s) efetivamente utilizados; a nota de revisão cita Claude Opus 5.5]}, e o ChatGPT (OpenAI), com o modelo \textbf{[confirmar]}. \textbf{[confirmar com as integrantes as atividades de cada integrante em que houve apoio de IA e como o resultado foi conferido]}.
+
+\section{Funcionalidades} \label{sec:funcionalidades}
+O sistema disponibiliza funcionalidades organizadas em consultas SQL, análises e visualizações no painel interativo. Cada funcionalidade responde a uma pergunta sobre uma ou ambas as bases e foi pensada para apoiar gestores e profissionais de saúde na análise da demanda por internação e da mortalidade. As funcionalidades que utilizam o tempo de espera usam o tempo até a autorização, definido na Seção~\ref{sec:espera}. As consultas estão implementadas no banco de dados; a interface que as apresentará ao usuário está em definição. As comparações entre as bases têm caráter descritivo e os resultados do vínculo sintético são sempre experimentais, de modo que nenhuma funcionalidade indica relação causal. A Tabela~\ref{tab:prioridade} lista as funcionalidades, a base de dados que cada uma analisa e sua prioridade, definida pelo valor para os possíveis usuários.
+
+\begin{table}[H]
+    \centering
+    \caption{Funcionalidades do sistema, base de dados analisada e prioridade.}
+    \label{tab:prioridade}
+    \small
+    \begin{tabular}{p{6.4cm} p{1.6cm} p{5.2cm}}
+        \toprule
+        \textbf{Funcionalidade} & \textbf{Base} & \textbf{Prioridade} \\
+        \midrule
+        Tempo de espera por tipo de leito & GERINT & Alta: gargalos de regulação \\
+        Demanda por tipo de leito & GERINT & Alta \\
+        Volume por estabelecimento & GERINT & Média \\
+        Estabelecimentos executantes e fluxo de encaminhamento & GERINT & Média \\
+        Distribuição por caráter & GERINT & Média \\
+        Evolução temporal das solicitações & GERINT & Média \\
+        Perfil demográfico da demanda & GERINT & Média \\
+        Origem territorial da demanda & GERINT & Média \\
+        Ranking de CID das solicitações & GERINT & Alta \\
+        Perfil sociodemográfico da mortalidade & SIM & Média \\
+        Relatório de indicadores de mortalidade & SIM & Alta: visão geral do SIM \\
+        Causas básicas por perfil & SIM & Alta \\
+        Causas externas por perfil & SIM & Média \\
+        Indicadores materno-infantis & SIM & Média \\
+        Evolução anual comparada & SIM & Média \\
+        Comparação de CID entre as bases & Ambas & Alta: resultados descritivos \\
+        Comparação por capítulo do CID & Ambas & Média: resultados descritivos \\
+        Análise multidimensional do tempo de espera & GERINT & Alta: usa apenas dados reais \\
+        Espera por estabelecimento solicitante & GERINT & Média \\
+        Tempo de espera efetivo & GERINT & Média: prepara o uso de dados corrigidos \\
+        Vinculação sintética e análise temporal & Ambas & Média: resultados experimentais \\
+        Indicadores de qualidade dos dados & Ambas & Alta: confiança nos resultados \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Demanda por Internação (GERINT)}
+\begin{itemize}
+    \item \textbf{Tempo de espera por tipo de leito:} Consulta que calcula a média, a mediana, o P90 e o máximo do tempo até a autorização, agrupados por \texttt{tipo\_leito} (pergunta sobre a base GERINT: quais tipos de leito apresentam maior tempo de espera?).
+    \item \textbf{Demanda por tipo de leito:} Consulta que contabiliza as solicitações por tipo de leito, com a proporção de urgências, para dimensionar a procura (pergunta sobre a base GERINT: quais tipos de leito concentram mais solicitações?).
+    \item \textbf{Volume de Solicitações por Estabelecimento:} Consulta que contabiliza e ordena as solicitações de internação por estabelecimento solicitante (pergunta sobre a base GERINT: quais estabelecimentos concentram o maior número de solicitações?).
+    \item \textbf{Estabelecimentos executantes e fluxo de encaminhamento:} Consultas que ordenam os estabelecimentos que realizam as internações e os principais fluxos entre estabelecimento solicitante e executante, para mostrar para onde a demanda é encaminhada (pergunta sobre a base GERINT: quais estabelecimentos executam mais internações e quais fluxos entre unidades são mais frequentes?).
+    \item \textbf{Frequência de Atendimento por Caráter:} Consulta que calcula a quantidade e a proporção de solicitações classificadas como urgência, eletiva ou transferência (pergunta sobre a base GERINT: qual é a distribuição das solicitações segundo o caráter do atendimento?).
+    \item \textbf{Evolução temporal das solicitações:} Consulta que contabiliza as solicitações por mês em uma janela de meses definida pelo usuário, separadas por caráter, para acompanhar a demanda no tempo (pergunta sobre a base GERINT: como evolui a demanda nos meses mais recentes?). Como a base concentra a maior parte das solicitações em 2025, a leitura deve considerar janelas curtas.
+    \item \textbf{Perfil demográfico da demanda:} Consulta que distribui as solicitações por sexo e faixa etária, para caracterizar quem solicita internação (pergunta sobre a base GERINT: qual é o perfil demográfico da demanda?).
+    \item \textbf{Origem territorial da demanda:} Consultas que ordenam os municípios de residência dos pacientes e calculam a proporção de solicitações de pacientes residentes em município diferente do estabelecimento solicitante (pergunta sobre a base GERINT: de onde vem a demanda e quanto dela se desloca entre municípios?).
+    \item \textbf{Ranking de CID das solicitações:} Consulta que ordena as categorias de CID mais frequentes nas solicitações, com o nome da doença obtido de uma tabela de tradução baseada na lista oficial do CID-10 (pergunta sobre a base GERINT: quais doenças mais motivam solicitações de internação?).
+\end{itemize}
+
+\subsection{Mortalidade (SIM)}
+\begin{itemize}
+    \item \textbf{Perfil Sociodemográfico de Mortalidade:} Consulta que calcula a distribuição dos óbitos por raça/cor, escolaridade ou faixa etária, permitindo analisar cada dimensão separadamente (pergunta sobre o SIM: como os óbitos se distribuem segundo cada uma dessas características sociodemográficas?).
+    \item \textbf{Relatório de Indicadores de Mortalidade:} Funcionalidade que reúne indicadores e gráficos sobre a quantidade de óbitos, sua distribuição por causa básica e sua evolução temporal, permitindo filtrar o período analisado e exportar os resultados para consulta posterior (pergunta sobre a base SIM: como o volume de óbitos e suas principais causas variam ao longo do período selecionado?).
+    \item \textbf{Causas básicas por perfil:} Consultas que ordenam as principais causas básicas de óbito dentro de cada sexo, raça/cor e faixa etária (pergunta sobre o SIM: quais causas predominam em cada grupo?).
+    \item \textbf{Causas externas por perfil:} Consultas que distribuem acidentes, homicídios e suicídios por sexo e faixa etária, para orientar ações de prevenção (pergunta sobre o SIM: quais grupos são mais atingidos por causas externas?).
+    \item \textbf{Indicadores materno-infantis:} Consultas que acompanham, por ano, os óbitos fetais, prematuros e de mulheres em idade fértil e distribuem os óbitos associados a gestação por duração e tipo de gravidez (pergunta sobre o SIM: qual é o peso desses óbitos ao longo do tempo?).
+    \item \textbf{Evolução anual comparada:} Consulta que compara o número de óbitos de cada ano com a média dos anos anteriores e com o ano imediatamente anterior, por meio de funções de janela (pergunta sobre o SIM: algum ano fugiu do padrão da série?).
+\end{itemize}
+
+\subsection{Comparação Descritiva entre as Bases}
+Estas funcionalidades comparam apenas frequências. O CID do GERINT é o motivo da solicitação e o do SIM é a causa básica do óbito, e não há identificador comum às bases; portanto, nada nelas afirma que se trata das mesmas pessoas ou que um evento causou o outro.
+\begin{itemize}
+    \item \textbf{Comparação de CID entre as bases:} Consultas que colocam lado a lado as categorias de CID mais frequentes em cada base, com posição e percentual, e medem quantas categorias aparecem entre as mais frequentes das duas (pergunta sobre ambas as bases: quais doenças estão entre as mais frequentes em cada fonte e onde os rankings divergem?).
+    \item \textbf{Comparação por capítulo do CID:} Consulta que agrega as duas bases por capítulo do CID-10 e calcula a diferença entre os percentuais (pergunta sobre ambas as bases: que áreas da saúde pesam mais na demanda e na mortalidade?).
+\end{itemize}
+
+\subsection{Análise Avançada do Tempo de Espera}
+\begin{itemize}
+    \item \textbf{Análise Multidimensional do Tempo de Espera:} Consulta que compara a distribuição do tempo até a autorização por combinações de tipo de leito, grupo de CID, sexo, faixa etária e caráter da solicitação. A análise utiliza medidas estatísticas, como mediana e quartis, e agrupamentos multidimensionais (\texttt{GROUPING SETS}), e apresenta apenas grupos com um número mínimo de solicitações (pergunta sobre a base GERINT: em que perfis de solicitação a autorização é mais lenta?).
+    \item \textbf{Espera por estabelecimento solicitante:} Consulta que ordena os estabelecimentos solicitantes pelo tempo até a autorização, considerando apenas aqueles com volume mínimo de solicitações (pergunta sobre a base GERINT: quais unidades têm solicitações que demoram mais a ser autorizadas?).
+    \item \textbf{Tempo de espera efetivo:} Consulta que informa a proporção de solicitações com data de internação coerente e recomenda a medida de espera a ser usada: o tempo até a internação, quando essa proporção atinge um mínimo definido, ou o tempo até a autorização, caso contrário. Assim, se a fonte passar a fornecer datas corrigidas, a medida muda sem alterar o esquema do banco (pergunta sobre a base GERINT: qual medida de tempo de espera os dados permitem usar?).
+\end{itemize}
+
+\subsection{Rastreamento Experimental e Qualidade dos Dados}
+\begin{itemize}
+    \item \textbf{Vinculação Sintética e Análise Temporal entre Solicitações de Internação e Óbitos:} Funcionalidade que gera o vínculo sintético descrito na Seção~\ref{sec:vinculo} e o analisa por meio de três consultas: uma amostra dos pares, uma consulta com função de janela (\textit{window functions}) que examina a sequência temporal entre a solicitação, a autorização e o óbito sintético, e uma comparação entre o CID da solicitação e a causa básica do óbito. A análise temporal identifica as solicitações cujo tempo até a autorização ultrapassa o P90 e verifica se há óbito associado em até 30 dias. O P90 é adotado como critério de espera alta porque a maior parte das solicitações é autorizada no mesmo dia, o que faz com que o terceiro quartil também seja de 0 dia e não permita distinguir esperas longas. Os resultados são rotulados como experimentais, pois os vínculos sintéticos não comprovam que os registros correspondem às mesmas pessoas na realidade (pergunta sobre ambas as bases: o sistema consegue acompanhar uma solicitação até um óbito e comparar os códigos?). Se as bases passarem a compartilhar um identificador confiável, uma visão do banco passa a unir os vínculos reais aos sintéticos, sem mudança nas consultas.
+    \item \textbf{Indicadores de qualidade dos dados:} Consulta que apresenta a cobertura de cada campo relevante, a proporção de datas coerentes, de identificadores confiáveis e de códigos CID traduzidos, para que o usuário avalie a confiança dos resultados (pergunta sobre ambas as bases: quanto cada análise merece confiança?).
+\end{itemize}
+
+\section{Consultas Básicas: Implementação e Resultados} \label{sec:consultas}
+As consultas básicas foram implementadas em SQL em um único arquivo, no qual cada consulta é identificada por um nome. O painel em Streamlit lê esse arquivo, executa cada consulta pelo nome e apresenta o resultado em gráficos e tabelas, com opção de exportação em CSV. Os filtros escolhidos no painel, como o período e a quantidade de itens exibidos, são enviados ao banco como parâmetros (\texttt{:inicio}, \texttt{:fim}, \texttt{:limite}), sem concatenação de texto, o que evita injeção de SQL. A seguir, cada consulta é apresentada com seu comando e seu resultado.
+
+\subsection{Tempo de espera por tipo de leito}
+A consulta agrupa as solicitações por tipo de leito e calcula, para o tempo até a autorização, a média, a mediana e o P90, com a função de agregação ordenada \texttt{percentile\_cont}, além do máximo. Os registros marcados como inconsistentes são excluídos.
+
+\begin{lstlisting}
+SELECT s.tipo_leito, l.descricao AS leito, COUNT(*) AS solicitacoes,
+       ROUND(AVG(s.dias_ate_autorizacao), 2) AS media_dias,
+       CAST(percentile_cont(0.5) WITHIN GROUP (ORDER BY s.dias_ate_autorizacao) AS numeric) AS mediana_dias,
+       CAST(percentile_cont(0.9) WITHIN GROUP (ORDER BY s.dias_ate_autorizacao) AS numeric) AS p90_dias,
+       MAX(s.dias_ate_autorizacao) AS maximo_dias
+FROM solicitacao_internacao s
+JOIN dom_tipo_leito l ON l.valor = s.tipo_leito
+WHERE NOT s.fila_inconsistente
+GROUP BY s.tipo_leito, l.descricao
+ORDER BY media_dias DESC;
+\end{lstlisting}
+
+\begin{table}[H]
+    \centering
+    \caption{Tempo até a autorização (em dias) por tipo de leito.}
+    \label{tab:res_fila}
+    \small
+    \begin{tabular}{lrrrrr}
+        \toprule
+        \textbf{Tipo de leito} & \textbf{Solicitações} & \textbf{Média} & \textbf{Mediana} & \textbf{P90} & \textbf{Máximo} \\
+        \midrule
+        Psiquiátrico & 1.853 & 4,04 & 1 & 11,0 & 87 \\
+        Enfermagem adulto & 8.617 & 1,61 & 0 & 3,0 & 364 \\
+        UTI pediátrica & 148 & 1,53 & 0 & 3,3 & 46 \\
+        Enfermagem pediátrica & 1.053 & 0,82 & 0 & 1,0 & 295 \\
+        UTI adulto & 1.583 & 0,49 & 0 & 1,0 & 35 \\
+        UTI neonatal & 580 & 0,31 & 0 & 1,0 & 33 \\
+        Hospital dia & 77 & 0,17 & 0 & 0,0 & 8 \\
+        Obstétrico & 545 & 0,00 & 0 & 0,0 & 1 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+O leito psiquiátrico apresenta o maior tempo até a autorização, com média de cerca de 4 dias e P90 de 11 dias, e é o único com mediana diferente de zero. Nos leitos de UTI e obstétricos, a autorização ocorre quase sempre no mesmo dia, o que é compatível com o caráter de urgência dessas solicitações.
+
+\subsection{Perfil sociodemográfico da mortalidade}
+A funcionalidade é composta por três consultas, uma para cada dimensão. A consulta por raça/cor, apresentada abaixo, usa uma função de janela (\texttt{SUM(COUNT(*)) OVER ()}) para calcular o percentual de cada grupo sobre o total sem uma subconsulta adicional. As consultas por escolaridade e por faixa etária seguem a mesma estrutura; a de faixa etária utiliza uma CTE com expressões \texttt{CASE} para classificar a idade no óbito.
+
+\begin{lstlisting}
+SELECT COALESCE(raca, 'NÃO INFORMADO') AS raca, COUNT(*) AS obitos,
+       ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS percentual
+FROM obito
+GROUP BY COALESCE(raca, 'NÃO INFORMADO')
+ORDER BY obitos DESC;
+\end{lstlisting}
+
+\begin{table}[H]
+    \centering
+    \caption{Distribuição dos óbitos por raça/cor e por faixa etária (SIM, 2011--2021).}
+    \label{tab:res_perfil}
+    \small
+    \begin{tabular}{lrr@{\hspace{1.2cm}}lrr}
+        \toprule
+        \textbf{Raça/cor} & \textbf{Óbitos} & \textbf{\%} & \textbf{Faixa etária} & \textbf{Óbitos} & \textbf{\%} \\
+        \midrule
+        Branca & 106.285 & 78,4 & 0 a 4 anos & 2.076 & 1,5 \\
+        Preta & 13.871 & 10,2 & 5 a 19 anos & 1.968 & 1,5 \\
+        Parda & 8.282 & 6,1 & 20 a 39 anos & 9.291 & 6,9 \\
+        Não informado & 6.729 & 5,0 & 40 a 59 anos & 21.759 & 16,1 \\
+        Amarela & 250 & 0,2 & 60 a 79 anos & 51.364 & 37,9 \\
+        Indígena & 131 & 0,1 & 80 anos ou mais & 47.033 & 34,7 \\
+         & & & Não informada & 2.057 & 1,5 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Quanto à escolaridade, a categoria mais frequente é IGNORADO (28,4\%), seguida de 4 a 7 anos de estudo (19,4\%); outros 7,0\% dos registros não têm a informação preenchida. Somados, os casos sem escolaridade conhecida chegam a 35,4\% dos óbitos, o que limita as análises por essa dimensão.
+
+\subsection{Volume de solicitações por estabelecimento}
+A consulta conta as solicitações por estabelecimento solicitante e município e calcula o percentual sobre o total. O parâmetro \texttt{:limite} define quantos estabelecimentos são exibidos no painel.
+
+\begin{lstlisting}
+SELECT solicitante, municipio_solicitante, COUNT(*) AS solicitacoes,
+       ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS percentual
+FROM solicitacao_internacao
+GROUP BY solicitante, municipio_solicitante
+ORDER BY solicitacoes DESC, solicitante
+LIMIT :limite;
+\end{lstlisting}
+
+\begin{table}[H]
+    \centering
+    \caption{Cinco estabelecimentos com mais solicitações de internação.}
+    \label{tab:res_estab}
+    \small
+    \begin{tabular}{llrr}
+        \toprule
+        \textbf{Estabelecimento solicitante} & \textbf{Município} & \textbf{Solicitações} & \textbf{\%} \\
+        \midrule
+        Hospital Nossa Senhora da Conceição & Porto Alegre & 811 & 5,6 \\
+        Hospital de Clínicas & Porto Alegre & 707 & 4,9 \\
+        Santa Casa de Misericórdia de Porto Alegre & Porto Alegre & 402 & 2,8 \\
+        Associação Hospitalar Vila Nova & Porto Alegre & 339 & 2,3 \\
+        Hospital Universitário de Santa Maria & Santa Maria & 337 & 2,3 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+As solicitações estão distribuídas entre muitos estabelecimentos: o mais frequente concentra apenas 5,6\% do total. A presença de um hospital de Santa Maria entre os cinco primeiros mostra que a base do GERINT não se restringe ao município de Porto Alegre.
+
+\subsection{Distribuição das solicitações por caráter}
+A consulta parte da tabela de domínio \texttt{dom\_carater} com \texttt{LEFT JOIN}, de modo que todas as categorias apareçam no resultado, mesmo que não tenham solicitações.
+
+\begin{lstlisting}
+SELECT c.valor AS carater, COUNT(s.id_solicitacao) AS solicitacoes,
+       ROUND(100.0 * COUNT(s.id_solicitacao) / SUM(COUNT(s.id_solicitacao)) OVER (), 1) AS percentual
+FROM dom_carater c
+LEFT JOIN solicitacao_internacao s ON s.carater = c.valor
+GROUP BY c.valor
+ORDER BY solicitacoes DESC;
+\end{lstlisting}
+
+O resultado mostra que 86,2\% das solicitações são de urgência (12.464), 8,0\% são eletivas (1.162) e 5,8\% são transferências (832).
+
+\subsection{Relatório de indicadores de mortalidade}
+O relatório reúne três consultas que recebem o período escolhido no painel (\texttt{:inicio} e \texttt{:fim}): um resumo com o total de óbitos e os subtotais de fetais, prematuros e de mulheres em idade fértil, calculados com a cláusula \texttt{FILTER}; a evolução mensal; e as principais causas básicas por categoria CID. O resumo e as principais causas são apresentados abaixo.
+
+\begin{lstlisting}
+SELECT COUNT(*) AS obitos,
+       COUNT(*) FILTER (WHERE tipo_obito = 'FETAL') AS fetais,
+       COUNT(*) FILTER (WHERE obito_prematuro) AS prematuros,
+       COUNT(*) FILTER (WHERE obito_mulher_idade_fertil) AS mulheres_idade_fertil
+FROM obito
+WHERE data_obito BETWEEN :inicio AND :fim;
+
+SELECT grupo_cid, COUNT(*) AS obitos,
+       ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS percentual
+FROM obito
+WHERE data_obito BETWEEN :inicio AND :fim AND grupo_cid IS NOT NULL
+GROUP BY grupo_cid
+ORDER BY obitos DESC, grupo_cid
+LIMIT :limite;
+\end{lstlisting}
+
+Para todo o período (2011 a 2021), foram registrados 135.548 óbitos, dos quais 1.761 fetais, 28.636 classificados como prematuros e 5.386 de mulheres em idade fértil. A Tabela~\ref{tab:res_causas} apresenta as cinco principais causas básicas.
+
+\begin{table}[H]
+    \centering
+    \caption{Cinco principais causas básicas de óbito por categoria CID-10 (SIM, 2011--2021).}
+    \label{tab:res_causas}
+    \small
+    \begin{tabular}{llrr}
+        \toprule
+        \textbf{CID} & \textbf{Descrição} & \textbf{Óbitos} & \textbf{\%} \\
+        \midrule
+        I21 & Infarto agudo do miocárdio & 6.704 & 4,9 \\
+        B34 & Doença por vírus de localização não especificada & 5.787 & 4,3 \\
+        C34 & Neoplasia maligna dos brônquios e dos pulmões & 5.216 & 3,8 \\
+        J44 & Outras doenças pulmonares obstrutivas crônicas & 5.003 & 3,7 \\
+        E14 & Diabetes mellitus não especificado & 4.956 & 3,7 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+A presença da categoria B34 entre as principais causas se deve quase inteiramente ao código B34.2 (infecção por coronavírus), utilizado no SIM para registrar óbitos por COVID-19: são 5.781 óbitos, todos em 2020 e 2021. A evolução mensal mostra o mesmo efeito: o número anual de óbitos, que variou entre 11.261 e 12.557 de 2011 a 2019, subiu para 13.153 em 2020 e 15.532 em 2021, com o maior valor mensal da série em março de 2021 (2.439 óbitos).
+
+\section{Cronograma e Atividades} \label{sec:cronograma}
+
+A Tabela~\ref{tab:cronograma} apresenta as etapas do trabalho e sua situação atual.
+
+\begin{table}[H]
+    \centering
+    \caption{Cronograma de realização das atividades do projeto.}
+    \label{tab:cronograma}
+    \small
+    \begin{tabular}{p{2.4cm} p{7cm} p{2.2cm} p{2.2cm}}
+        \toprule
+        \textbf{Período} & \textbf{Etapa} & \textbf{Responsável} & \textbf{Status} \\
+        \midrule
+        até 01/09 & Definição do tema, das bases de dados e anteprojeto & Todas & Concluído \\
+        \midrule
+        até 27/10 & Análise exploratória, diagnóstico de qualidade e artigo de especificação & Todas & Concluído \\
+        \midrule
+        28/10 -- 24/11 & Ambiente (Docker, repositório), carga em \textit{staging}, esquema no PostgreSQL, transformação e carga & Brenda, Julia & Concluído \\
+        \midrule
+        11/11 -- 24/11 & Consultas básicas e primeira versão do painel & Julia & Concluído \\
+        \midrule
+        30/11 -- 06/12 & Geração e validação do vínculo sintético & Brenda & A fazer \\
+        \midrule
+        30/11 -- 08/12 & Consultas avançadas, índices e análise de desempenho (\texttt{EXPLAIN ANALYZE}) & Lauren & A fazer \\
+        \midrule
+        01/12 -- 10/12 & Trabalhos relacionados e integração das consultas avançadas ao painel & Brenda, Julia & A fazer \\
+        \midrule
+        10/12 -- 15/12 & Relatório final, testes e apresentação final & Todas & A fazer \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+As atividades realizadas individualmente até esta entrega foram:
+\begin{itemize}
+    \item \textbf{Brenda M. Soares (líder):} coordenação do grupo; documentação da arquitetura do projeto, com a classificação do sistema como pipeline ETL em lote e as convenções adotadas.
+    \item \textbf{Julia F. Lemos:} configuração do repositório e do ambiente em Docker; esquema final do banco (\texttt{01\_esquema.sql}); script de transformação e carga; consultas básicas e primeira versão do painel em Streamlit.
+    \item \textbf{Lauren S. Lazaro:} análise exploratória e diagnóstico inicial de qualidade das bases de dados ; apoio na redação, estruturação e formatação do artigo ; organização documental das decisões metodológicas do grupo; e elaboração e design dos slides da apresentação parcial.
+\end{itemize}
+
+\section{Considerações finais} \label{sec:consideracoes}
+Este trabalho apresenta a modelagem, a integração e a análise de dados relacionais combinando os registros do Gerenciamento de Internações (GERINT) e do Sistema de Informações sobre Mortalidade (SIM) de Porto Alegre. Até esta entrega, foram concluídos o diagnóstico de qualidade, a carga e a transformação dos dados, o esquema relacional com restrições de integridade no PostgreSQL e as cinco consultas básicas, já disponíveis em um painel interativo em Streamlit. O trabalho enfrentou desafios reais de dados abertos, como identificadores ausentes ou repetidos, datas armazenadas apenas com mês e ano e atributos derivados inconsistentes com os campos de origem. Ficam para a próxima etapa a geração do vínculo sintético, as consultas avançadas, a análise de desempenho e a versão final do painel.
+
+As decisões metodológicas adotadas, em especial a separação conceitual entre o CID de admissão e a causa básica do óbito, a substituição de \texttt{horas\_na\_fila} pelo tempo até a autorização e o uso de vínculos sintéticos identificados como experimentais, têm o objetivo de evitar conclusões que os dados não sustentam. Os resultados preliminares já mostram, por exemplo, que os leitos psiquiátricos concentram as maiores esperas até a autorização e que a pandemia de COVID-19 é visível na série de óbitos de 2020 e 2021.
+
+A realização deste projeto demonstra a importância da computação aplicada ao contexto social e da saúde pública, unindo a formação acadêmica no ensino superior a demandas concretas das instituições governamentais. Para a Ciência da Computação, o estudo agrega valor ao documentar estratégias práticas de integração em bases heterogêneas na ausência de chaves confiáveis. Para a saúde pública e a gestão, a solução busca transformar dados abertos dispersos em indicadores acessíveis sobre regulação de leitos e mortalidade, oferecendo uma ferramenta de apoio à tomada de decisão. Por fim, o projeto reforça o papel da transparência e do retorno institucional ao evidenciar inconsistências nos dados originais, contribuindo para o aprimoramento dos registros públicos.
+
+\bibliographystyle{sbc}
+\bibliography{referencias}
+
+\end{document}

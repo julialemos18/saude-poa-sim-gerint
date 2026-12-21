@@ -1,0 +1,11 @@
+Artigo do projeto (LaTeX, modelo SBC)
+
+Arquivo principal: novo-sbc-template.tex
+Bibliografia:       referencias.bib
+Estilo SBC:         sbc-template.sty, sbc.bst, caption2.sty
+Figuras:            modelo_logico_er.png, fluxograma_metodologia_pb.png
+
+Como usar: esta pasta e plana (todos os arquivos no mesmo nivel), igual ao projeto
+no Overleaf. Para compilar, envie a pasta inteira ao Overleaf (ou compile com
+pdflatex + bibtex). Alguns trechos ainda trazem marcadores [pendente/confirmar]
+em negrito, que dependem de confirmacao das integrantes.
